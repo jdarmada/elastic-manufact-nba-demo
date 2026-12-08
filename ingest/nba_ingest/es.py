@@ -138,6 +138,36 @@ def mappings() -> dict[str, dict]:
                 "visitor_team_score": {"type": "integer"},
             }
         },
+        config.LINEUPS_INDEX: {
+            "properties": {
+                "game_id": {"type": "integer"},
+                "game_date": {"type": "date"},
+                "team_abbreviation": {"type": "keyword"},
+                "opponent_abbreviation": {"type": "keyword"},
+                "is_home": {"type": "boolean"},
+                "player_id": {"type": "integer"},
+                "player_name": NAME_FIELD,
+                "slot": {"type": "keyword"},
+                "lineup_status": {"type": "keyword"},
+                "source_updated_at": {"type": "date"},
+                "updated_at": {"type": "date"},
+            }
+        },
+        config.OWNERSHIP_INDEX: {
+            "properties": {
+                "espn_id": {"type": "integer"},
+                "player_id": {"type": "integer"},
+                "player_name": NAME_FIELD,
+                "team_abbreviation": {"type": "keyword"},
+                "position": {"type": "keyword"},
+                "eligible_positions": {"type": "keyword"},
+                "percent_owned": {"type": "float"},
+                "percent_started": {"type": "float"},
+                "percent_change": {"type": "float"},
+                "espn_injury_status": {"type": "keyword"},
+                "updated_at": {"type": "date"},
+            }
+        },
         config.INJURIES_INDEX: {
             "properties": {
                 "player_id": {"type": "integer"},

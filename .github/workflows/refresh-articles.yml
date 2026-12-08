@@ -4,26 +4,29 @@ on:
   schedule:
     - cron: "15 */2 * * *" # articles every 2 hours
     - cron: "0 13 * * *" # schedule, injuries, rosters, box scores daily (13:00 UTC, after overnight games)
+    - cron: "45 0-5,15-23 * * *" # injuries, projected lineups, ESPN ownership hourly through the game-day window
   workflow_dispatch:
 
 jobs:
   ingest:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      ES_URL: ${{ secrets.ES_URL }}
+      ES_API_KEY: ${{ secrets.ES_API_KEY }}
+      BALLDONTLIE_API_KEY: ${{ secrets.BALLDONTLIE_API_KEY }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
       - name: Daily refresh
         if: github.event.schedule == '0 13 * * *' || github.event_name == 'workflow_dispatch'
         working-directory: ingest
-        env:
-          ES_URL: ${{ secrets.ES_URL }}
-          ES_API_KEY: ${{ secrets.ES_API_KEY }}
-          BALLDONTLIE_API_KEY: ${{ secrets.BALLDONTLIE_API_KEY }}
         run: uv run --python 3.12 nba-ingest daily --no-articles
-      - name: Ingest new articles
+      - name: Live fantasy refresh (injuries, lineups, ownership)
+        if: github.event.schedule == '45 0-5,15-23 * * *'
         working-directory: ingest
-        env:
-          ES_URL: ${{ secrets.ES_URL }}
-          ES_API_KEY: ${{ secrets.ES_API_KEY }}
+        run: uv run --python 3.12 nba-ingest live
+      - name: Ingest new articles
+        if: github.event.schedule == '15 */2 * * *' || github.event_name == 'workflow_dispatch'
+        working-directory: ingest
         run: uv run --python 3.12 nba-ingest articles

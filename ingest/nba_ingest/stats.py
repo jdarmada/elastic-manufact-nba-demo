@@ -67,10 +67,13 @@ def ingest_players(es: Elasticsearch, api: BallDontLie) -> None:
             if n % 1000 == 0:
                 print(f"  ...{n} players")
             team = p.get("team") or {}
+            # Partial update so re-runs keep the career-span fields added by season-stats ingest.
             yield {
+                "_op_type": "update",
                 "_index": config.PLAYERS_INDEX,
                 "_id": p["id"],
-                "_source": {
+                "doc_as_upsert": True,
+                "doc": {
                     "player_id": p["id"],
                     "full_name": f"{p.get('first_name', '')} {p.get('last_name', '')}".strip(),
                     "first_name": p.get("first_name"),
@@ -92,6 +95,28 @@ def ingest_players(es: Elasticsearch, api: BallDontLie) -> None:
 
     print("Fetching all players...")
     bulk(es, actions(), "players")
+
+
+def refresh_career_spans(es: Elasticsearch) -> None:
+    """Rebuild seasons / first_season / last_season on player docs from the season-stats index."""
+    def updates() -> Iterator[dict]:
+        after = None
+        while True:
+            composite: dict[str, Any] = {"size": 1000, "sources": [{"p": {"terms": {"field": "player_id"}}}]}
+            if after:
+                composite["after"] = after
+            resp = es.search(index=config.SEASON_STATS_INDEX, size=0, query={"term": {"season_type": "regular"}}, aggs={
+                "players": {"composite": composite, "aggs": {"seasons": {"terms": {"field": "season", "size": 40}}}}})
+            agg = resp["aggregations"]["players"]
+            for b in agg["buckets"]:
+                seasons = sorted(s["key"] for s in b["seasons"]["buckets"])
+                yield {"_op_type": "update", "_index": config.PLAYERS_INDEX, "_id": b["key"]["p"],
+                       "doc": {"seasons": seasons, "first_season": seasons[0], "last_season": seasons[-1]}}
+            after = agg.get("after_key")
+            if not agg["buckets"] or not after:
+                return
+
+    bulk(es, updates(), "career spans", ignore_missing=True)
 
 
 def _player_names(es: Elasticsearch) -> dict[int, str]:

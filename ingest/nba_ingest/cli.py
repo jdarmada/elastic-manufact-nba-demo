@@ -29,10 +29,18 @@ def main() -> None:
 
     sub.add_parser("injuries", help="Current injury report")
 
+    sub.add_parser("lineups", help="Projected starting lineups for yesterday..+2 days (GOAT tier)")
+
+    sub.add_parser("ownership", help="ESPN fantasy % rostered / started / trending")
+
+    sub.add_parser("live", help="Game-day refresh: schedule, injuries, projected lineups, ESPN ownership")
+
     p = sub.add_parser("daily", help="Refresh rosters, schedule, injuries, new box scores and articles")
     p.add_argument("--no-articles", action="store_true")
 
     sub.add_parser("agent-builder", help="Create/update ES|QL tools and the NBA Analyst agent in Agent Builder")
+
+    sub.add_parser("career-spans", help="Rebuild first/last season on player docs from season stats")
 
     sub.add_parser("backfill-teams", help="Fill season-stat teams from box scores (runs after game-stats)")
 
@@ -92,16 +100,30 @@ def main() -> None:
     from .bdl import BallDontLie
     from .stats import backfill_season_teams, ingest_game_stats, ingest_players, ingest_season_stats
 
-    if args.cmd in ("schedule", "injuries", "daily"):
-        from .schedule import ingest_injuries, ingest_schedule
+    if args.cmd in ("schedule", "injuries", "lineups", "ownership", "live", "daily"):
+        from .fantasy import ingest_ownership
+        from .schedule import ingest_injuries, ingest_projected_lineups, ingest_schedule
         create_indices(es)  # adds any new indices (e.g. schedule/injuries) without touching existing ones
 
-    if args.cmd == "backfill-teams":
+    if args.cmd == "career-spans":
+        from .stats import refresh_career_spans
+        refresh_career_spans(es)
+    elif args.cmd == "backfill-teams":
         backfill_season_teams(es)
     elif args.cmd == "schedule":
         ingest_schedule(es, BallDontLie(), args.season)
     elif args.cmd == "injuries":
         ingest_injuries(es, BallDontLie())
+    elif args.cmd == "lineups":
+        ingest_projected_lineups(es, BallDontLie())
+    elif args.cmd == "ownership":
+        ingest_ownership(es)
+    elif args.cmd == "live":
+        api = BallDontLie()
+        ingest_schedule(es, api, cur)
+        ingest_injuries(es, api)
+        ingest_projected_lineups(es, api)
+        ingest_ownership(es)
     elif args.cmd == "daily":
         from datetime import date, timedelta
         from .stats import latest_game_date
@@ -110,6 +132,9 @@ def main() -> None:
         ingest_schedule(es, api, cur)
         ingest_injuries(es, api)
         ingest_season_stats(es, api, cur, cur, ["regular", "playoffs"])
+        refresh_career_spans(es)
+        ingest_projected_lineups(es, api)
+        ingest_ownership(es)
         last = latest_game_date(es)
         # Re-pull a couple of days back so late stat corrections land too.
         since = (date.fromisoformat(last[:10]) - timedelta(days=2)).isoformat() if last else None
