@@ -7,7 +7,8 @@ balldontlie API ─┐                                    ┌─ compare_players
                  ├─ ingest/ (Python) ─► Elasticsearch ─┤  game_splits · milestone_games · head_to_head
 NBA RSS feeds ───┘   semantic_text        Serverless   │  player_seasons · league_leaders · find_player
                                                         ├─ search_nba_news · compare_player_news (hybrid RRF)
-                                                        └─ predict_next_game (+ card) · upcoming_schedule · player_vs_team
+                                                        ├─ predict_next_game (+ card) · upcoming_schedule · player_vs_team
+ESPN fantasy (ownership) ─► ingest/ ─► Elasticsearch ─────└─ could_pop · fantasy_trending  +  public website at /
                                                                ▲
                                     mcp-server/ (mcp-use, TypeScript) ── deployed on Manufact ── attendees
 ```
@@ -21,6 +22,8 @@ NBA RSS feeds ───┘   semantic_text        Serverless   │  player_seaso
 | `nba-game-stats` | balldontlie `/stats` box scores, last 10 seasons | ~280k | splits (terms / runtime-field month), milestones (`filter` aggs), head-to-head (`terms` on `game_id` with `min_doc_count: 2`) |
 | `nba-schedule` | balldontlie `/games`, current season | ~1.2k | next game per team, opponent, home/away, rest days |
 | `nba-injuries` | balldontlie `/player_injuries` | current report | flags players listed Out / Day-To-Day in projections |
+| `nba-projected-lineups` | balldontlie `/projected_lineups` (expected / confirmed starters) | yesterday → +2 days | who starts tonight; regular starters missing from a lineup count as absences |
+| `nba-fantasy-ownership` | ESPN public fantasy API (`kona_player_info`), matched to balldontlie ids by name + team | ~1.1k | % rostered / started / 7-day change, ESPN injury status |
 | `nba-articles` | ESPN, CBS, Yahoo, RealGM, Sporting News, SB Nation + 19 team blogs (RSS + full text) | grows on each run | hybrid search: BM25 `multi_match` + `semantic` on a `semantic_text` field, fused with an `rrf` retriever; semantic highlighting |
 
 Articles are tagged at ingest with `players_mentioned` / `teams_mentioned` so searches can be filtered to a player and coverage can be aggregated. `semantic_text` uses the project's default inference endpoint (currently `.jina-embeddings-v5-text-small` via EIS); set `SEMANTIC_INFERENCE_ID` to pin another (e.g. `.elser-2-elastic`).
@@ -134,6 +137,9 @@ Prompts to try:
 - *Who'll have more rebounds next game, Jokic or Wemby?*
 - *What does Jokic's upcoming schedule look like? Any soft matchups?*
 - *How does Steph play against Memphis?*
+- *Who could pop tonight that's rostered in under 30% of ESPN leagues?*
+- *Any streaming centers for Thursday's slate?*
+- *Who's being added the most on ESPN this week, and are they worth it?*
 - Use the **scouting_report** prompt for a full multi-tool breakdown.
 
 ## Next-game projections
@@ -146,9 +152,30 @@ Prompts to try:
 - **Range & odds:** ±1 standard deviation of the last 30 games; P(A > B) from a normal approximation.
 - **Injuries:** players listed Out are flagged and excluded from the head-to-head probability.
 
+## Fantasy website & "could pop"
+
+The same Manufact deployment serves a public website at `/` (Hono routes on the mcp-use server) next to the MCP endpoint at `/mcp`:
+
+- **Could pop:** breakout candidates for a slate, with a dual slider to filter by ESPN % rostered, position chips and sort.
+- **Trending:** biggest 7-day ESPN roster-% moves, with season and last-5 fantasy points.
+- **Next game:** projections for two players (`predict_next_game` logic) with a win-probability bar.
+- **Use with AI:** the MCP URL and connect instructions.
+
+JSON endpoints (read-only key, cached in memory, 60 requests/min per IP): `/api/slates`, `/api/could-pop?date=`, `/api/trending?direction=&min_owned=&max_owned=&position=`, `/api/players?q=`, `/api/predict?a=&b=&stat=`.
+
+How `could_pop` scores a player (all from Elasticsearch aggregations over this season's box scores, fantasy points as a painless runtime field with ESPN default points scoring):
+
+1. **Absences** on the slate's teams: balldontlie injury report (Out / Suspension = out, Day-To-Day / Questionable = 0.4 weight), ESPN injury status, and regular starters (28+ min) missing from a published projected lineup. Only rotation players (18+ min) count.
+2. **With/without split:** for each absence, a `filters` aggregation splits every teammate's games into with/without the absent player; gain = (without avg − season avg) × n/(n+3) × absence weight. Overlapping absences: full credit for the biggest, half for the rest.
+3. **No history yet:** the absent player's minutes go to same-position rotation players (projected starters first) at their fantasy points per minute.
+4. **Projected starters** who usually play under 22 minutes get a promotion bump.
+5. **Matchup:** × half of the opponent's fantasy-points-allowed vs league; up to 20% weight on the player's average vs that opponent (last 3 seasons).
+
+ESPN data comes from an unofficial public endpoint (no key); it can change without notice. Ownership is refreshed hourly on game days.
+
 ## Keep data fresh
 
-`.github/workflows/refresh-articles.yml` runs `nba-ingest articles` every 2 hours and `nba-ingest daily --no-articles` every morning (add `ES_URL`, `ES_API_KEY` and `BALLDONTLIE_API_KEY` repo secrets). Or run them from cron on any machine.
+`.github/workflows/refresh-articles.yml` runs `nba-ingest articles` every 2 hours, `nba-ingest live` (schedule, injuries, projected lineups, ESPN ownership) hourly from 15:00 to 05:00 UTC, and `nba-ingest daily --no-articles` every morning (add `ES_URL`, `ES_API_KEY` and `BALLDONTLIE_API_KEY` repo secrets). Or run them from cron on any machine.
 
 ## Notes & limits
 

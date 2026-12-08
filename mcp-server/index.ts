@@ -22,6 +22,8 @@ import {
   upcomingGames,
 } from "./src/predict.js";
 import { mountAgentBuilderTools } from "./src/agentBuilder.js";
+import { couldPop, trending } from "./src/fantasy.js";
+import { mountWebsite } from "./src/web.js";
 
 const server = new MCPServer({
   name: "nba-player-compare",
@@ -36,6 +38,7 @@ const server = new MCPServer({
     "Season averages cover 1996-97 onward; box scores cover the most recent seasons loaded.",
     "Seasons are identified by start year (2024 = the 2024-25 season).",
     "For 'who will score more next game' questions use predict_next_game; present projections as estimates, not guarantees or betting advice.",
+    "For fantasy basketball (waiver pickups, streamers, sleepers, who could break out tonight) use could_pop, which ranks players whose role grows because a teammate is out or they are projected to start, and fantasy_trending for ESPN roster-percentage movers. Fantasy points use ESPN default points scoring.",
   ].join(" "),
   websiteUrl: "https://www.elastic.co",
   icons: [{ src: "icon.svg", mimeType: "image/svg+xml", sizes: ["512x512"] }],
@@ -549,6 +552,65 @@ export const playerVsTeamTool = server.tool(
   },
 );
 
+// ---------------------------------------------------------------- fantasy
+
+const ownedArg = (which: string) => z.number().min(0).max(100).optional().describe(`${which} ESPN % rostered`);
+
+export const couldPopTool = server.tool(
+  {
+    name: "could_pop",
+    title: "Could pop (fantasy)",
+    description:
+      "Fantasy basketball breakout candidates for a slate: players whose role should grow because a teammate is out or questionable (injury report, ESPN status, or missing from a projected lineup) or because they are projected to start. Each pick is scored from this season's box scores in Elasticsearch: how the player produced in games without the absent teammate (shrunk for small samples), minutes redistributed by position when there is no history, the opponent's fantasy points allowed, and the player's history vs that opponent. Filter by ESPN % rostered to find waiver-wire options. Fantasy points use ESPN default points scoring.",
+    inputSchema: z.object({
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("Slate date YYYY-MM-DD (US Eastern). Defaults to the next date with games."),
+      min_owned: ownedArg("Minimum"),
+      max_owned: ownedArg("Maximum").describe("Maximum ESPN % rostered, e.g. 50 for waiver-wire options"),
+      position: z.enum(["PG", "SG", "SF", "PF", "C"]).optional(),
+      team: z.string().length(3).optional().describe("Team abbreviation, e.g. OKC"),
+      limit: z.number().int().min(1).max(50).default(15),
+    }),
+    annotations: readOnly,
+  },
+  async ({ date, min_owned, max_owned, position, team, limit }) => {
+    try {
+      const r = await couldPop({ date, minOwned: min_owned, maxOwned: max_owned, position, team, limit });
+      const lines = r.candidates.map(
+        (c, i) =>
+          `${i + 1}. ${c.player_name} (${c.team} ${c.home ? "vs" : "@"} ${c.opponent}, ${c.percent_owned ?? "?"}% rostered): ${c.projected_fpts} FP projected vs ${c.season_fpts} season avg (+${c.gain}). ${c.reason}`,
+      );
+      const head = `Could-pop candidates for ${r.date ?? "no upcoming slate"} (${r.games.length} games, ${r.total_candidates} candidates before filters):`;
+      return { content: [{ type: "text", text: `${head}\n${lines.join("\n")}\n\n${JSON.stringify(r)}` }] };
+    } catch (err) {
+      return fail(err);
+    }
+  },
+);
+
+export const fantasyTrending = server.tool(
+  {
+    name: "fantasy_trending",
+    title: "Fantasy trending adds/drops",
+    description:
+      "ESPN fantasy basketball ownership movers: biggest 7-day changes in % rostered (adds or drops), with each player's season and last-5 fantasy points from Elasticsearch box scores.",
+    inputSchema: z.object({
+      direction: z.enum(["adds", "drops"]).default("adds"),
+      min_owned: ownedArg("Minimum"),
+      max_owned: ownedArg("Maximum"),
+      position: z.enum(["PG", "SG", "SF", "PF", "C"]).optional(),
+      limit: z.number().int().min(1).max(50).default(15),
+    }),
+    annotations: readOnly,
+  },
+  async ({ direction, min_owned, max_owned, position, limit }) => {
+    try {
+      return json(await trending({ direction, minOwned: min_owned, maxOwned: max_owned, position, limit }));
+    } catch (err) {
+      return fail(err);
+    }
+  },
+);
+
 // ------------------------------------------------------------------- prompts
 
 server.prompt(
@@ -575,5 +637,8 @@ server.prompt(
 
 // Elastic Agent Builder ES|QL tools, proxied from Kibana's built-in MCP endpoint.
 await mountAgentBuilderTools(server);
+
+// Public fantasy website + JSON API on the same deployment.
+mountWebsite(server);
 
 export default server;

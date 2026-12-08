@@ -9,6 +9,8 @@ export const INDEX = {
   articles: `${prefix}-articles`,
   schedule: `${prefix}-schedule`,
   injuries: `${prefix}-injuries`,
+  lineups: `${prefix}-projected-lineups`,
+  ownership: `${prefix}-fantasy-ownership`,
 };
 
 let client: Client | undefined;
